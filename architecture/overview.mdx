@@ -117,16 +117,20 @@ The `channelRead0` method loops over all complete GT06 frames in the incoming bu
 | Protocol byte | Method | Server response |
 |---|---|---|
 | `0x01` | `login()` | ACK via `GT06Utils.ACK(serial)` |
-| `0x12` | `ubicacion()` | *(none — data is forwarded upstream)* |
+| `0x12` | `ubicacion()` | *(no TCP response; see note below)* |
 | `0x13` | `heartbeat()` | ACK via `GT06Utils.ACKHeartbeat(serial)` |
+
+<Warning>
+  In the current implementation, `ubicacion()` decodes the GT06 location packet into a `GPSData` object but does **not** call `GpsDataService` or `SendHTTP`. The decoded data is logged to stdout but not forwarded to the backend over the TCP path. Backend forwarding only occurs when a `GPSData` payload is submitted directly to `POST /data/ubicacion` via HTTP.
+</Warning>
 
 ---
 
 ### GT06Utils
 
-A stateless utility class with three static methods:
+A stateless utility class with four static methods:
 
-- `decodificarIMEI(byte[])` — extracts 15-digit IMEI from 8 BCD-encoded bytes.
+- `decodificarIMEI(byte[])` — extracts the IMEI string from 8 BCD-encoded bytes.
 - `calcularCRC(byte[])` — CRC-16/MCRF4XX using polynomial `0x8408`.
 - `ACK(short serial)` — constructs a login ACK `ByteBuf`.
 - `ACKHeartbeat(short serial)` — constructs a heartbeat ACK `ByteBuf`.
@@ -156,7 +160,7 @@ public class GPSData {
 
 ### GpsDataService
 
-A thin service layer that accepts a `GPSData` object and delegates to `SendHTTP`:
+A plain Java class (no Spring stereotype annotation) that acts as a thin service layer, accepting a `GPSData` object and delegating to `SendHTTP`:
 
 ```java
 public class GpsDataService {
@@ -200,7 +204,7 @@ public class SendHTTP {
 
 ### DataController
 
-`DataController` exposes a local REST endpoint that mirrors the upstream API shape, allowing other services to push `GPSData` directly into the processing pipeline over HTTP:
+`DataController` exposes a secondary HTTP ingest endpoint. It is independent of the Netty TCP pipeline — other services can push `GPSData` JSON directly over HTTP without going through the GT06 binary protocol:
 
 ```java
 @RestController

@@ -126,4 +126,4 @@ public static String decodificarIMEI(byte[] bytes) {
 }
 ```
 
-The result is always 16 characters (8 bytes × 2 nibbles). GT06 devices typically pad the 15-digit IMEI with a leading zero, so the first character can be discarded if a strict 15-digit string is required.
+The result is always 16 characters (8 bytes × 2 nibbles). A 15-digit IMEI padded to 8 BCD bytes produces 16 decoded digits — the 16th digit is always a padding zero and can be ignored if a strict 15-digit string is required.

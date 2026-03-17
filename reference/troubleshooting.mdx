@@ -22,11 +22,7 @@ description: "Common problems and solutions for running ROMP-GPS in development 
     kill -9 <PID>
     ```
 
-    **Or reconfigure ROMP-GPS** to use a different port in `application.properties`:
-
-    ```properties
-    gps.server.port=9001
-    ```
+    **Note:** The TCP port is hardcoded to `9000` in `ServerTcp.java`. There is no configuration property to change it — you must modify the source and rebuild if a different port is needed.
   </Accordion>
 
   <Accordion title="GPS device connects but no data is received">
@@ -113,7 +109,7 @@ logging.level.org.springframework.web=DEBUG
 Or pass it at runtime:
 
 ```bash
-java -jar romp-gps.jar \
+java -jar target/servidor-tpc-0.0.1-SNAPSHOT.jar \
   --logging.level.com.servidortpc=DEBUG \
   --logging.level.io.netty=DEBUG
 ```

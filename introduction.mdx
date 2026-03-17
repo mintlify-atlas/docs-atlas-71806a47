@@ -33,16 +33,20 @@ The server is built on [Netty](https://netty.io/) for non-blocking I/O, making i
   <Step title="Login handshake">
     The device sends a login packet (protocol `0x01`) containing its IMEI number. ROMP-GPS decodes the BCD-encoded IMEI and responds with an ACK packet to confirm the session.
   </Step>
-  <Step title="Location updates">
-    The device sends periodic location packets (protocol `0x12`) containing GPS coordinates, speed, timestamp, and status flags. The server decodes these from binary into a structured `GPSData` object.
+  <Step title="Location updates decoded">
+    The device sends periodic location packets (protocol `0x12`) containing GPS coordinates, speed, timestamp, and status flags. The server decodes these from binary and logs the fix to stdout.
   </Step>
   <Step title="Heartbeat monitoring">
-    The device sends heartbeat packets (protocol `0x13`) to maintain the connection. Each heartbeat also carries terminal status bits, including the ACC (ignition) state.
+    The device sends heartbeat packets (protocol `0x13`) to maintain the connection. Each heartbeat also carries terminal status bits, including the ACC (ignition) state. The server responds with an ACK.
   </Step>
-  <Step title="Data forwarded to backend">
-    Decoded GPS data is forwarded via HTTP POST to your configured backend endpoint at `POST /gps/data`.
+  <Step title="HTTP ingestion path">
+    GPS data can also be submitted directly to `POST /data/ubicacion` as a JSON payload. This endpoint forwards the data via HTTP POST to `{backend.base-url}/gps/data`.
   </Step>
 </Steps>
+
+<Note>
+  In the current implementation, the TCP path (GT06 → Netty) decodes location packets and logs them but does not automatically forward them to the backend. Backend forwarding is handled by the `POST /data/ubicacion` HTTP endpoint. See [Architecture Overview](/architecture/overview) for details.
+</Note>
 
 ## Key features
 
@@ -51,7 +55,7 @@ The server is built on [Netty](https://netty.io/) for non-blocking I/O, making i
 - **IMEI decoding** — Converts raw BCD-encoded bytes to a standard 15-digit IMEI string
 - **Coordinate conversion** — Converts raw integer coordinates to decimal degrees with proper N/S/E/W hemisphere handling
 - **ACC state tracking** — Monitors ignition state via heartbeat terminal info bits
-- **CRC-16 validation** — Computes and verifies packet checksums for data integrity
+- **CRC-16 computation** — Calculates CRC-16/MCRF4XX checksums for outgoing ACK packets
 - **HTTP forwarding** — Pushes decoded data to a configurable backend REST API
 - **Docker ready** — Packaged with Eclipse Temurin JDK 17 for easy containerized deployment
 - **Spring Boot Actuator** — Built-in health and metrics endpoints

@@ -3,11 +3,15 @@ title: "HTTP endpoints"
 description: "REST API reference for the ROMP-GPS Spring Boot server, including the ingest endpoint and actuator endpoints."
 ---
 
-ROMP-GPS exposes a small HTTP API built with Spring Boot. The primary endpoint receives GPS data parsed from the TCP stream and forwards it to a configurable backend service.
+ROMP-GPS exposes a small HTTP API built with Spring Boot. The ingest endpoint receives a `GPSData` JSON payload and forwards it to the configured backend service.
+
+<Note>
+  The primary data path is TCP-only: GT06 tracker → Netty TCP server → `GpsServerHandler` → `GpsDataService` → `SendHTTP` → backend. The `POST /data/ubicacion` endpoint is a secondary HTTP-based ingest path that accepts the same `GPSData` JSON structure directly, enabling other services or integrations to push data without going through the TCP protocol layer.
+</Note>
 
 ## POST /data/ubicacion
 
-Receives a `GPSData` JSON payload and forwards it to the configured backend service. This endpoint is called internally by the Netty handler pipeline after a GT06 location packet is fully parsed.
+Receives a `GPSData` JSON payload and forwards it to the configured backend via `GpsDataService`.
 
 <Warning>
   No authentication is currently implemented on this endpoint. Ensure it is not exposed to untrusted networks without an external authentication layer (reverse proxy, firewall rule, or similar).
@@ -92,7 +96,7 @@ curl --request POST \
 
 ## Internal backend forwarding
 
-After the controller receives the payload, it delegates to `GpsDataService`, which in turn calls `SendHTTP.EnviaDatos`. `SendHTTP` uses Spring's `RestTemplate` to POST the same `GPSData` object to:
+When `POST /data/ubicacion` receives a payload, it delegates to `GpsDataService`, which in turn calls `SendHTTP.EnviaDatos`. `SendHTTP` uses Spring's `RestTemplate` to POST the same `GPSData` object to:
 
 ```
 {backend.base-url}/gps/data

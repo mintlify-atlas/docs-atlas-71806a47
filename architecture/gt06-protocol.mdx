@@ -62,17 +62,12 @@ Sent by the tracker immediately after establishing a TCP connection to register 
 | Field | Size | Description |
 |---|---|---|
 | Start | 2 bytes | `0x78 0x78` |
-| Length | 1 byte | `0x11` (17) |
+| Length | 1 byte | Byte count from Protocol through end of Serial |
 | Protocol | 1 byte | `0x01` |
 | IMEI | 8 bytes | BCD-encoded 15-digit IMEI (see IMEI Decoding below) |
 | Serial | 2 bytes | Packet sequence number |
 | CRC | 2 bytes | CRC-16 over `[Length, Protocol, Serial]` bytes |
 | End | 2 bytes | `0x0D 0x0A` |
-
-**Example raw frame:**
-```
-78 78 11 01 08 60 25 84 03 60 27 43 00 01 FA 6D 0D 0A
-```
 
 **Server handling (`GpsServerHandler.login`):**
 
