@@ -1,0 +1,123 @@
+---
+title: "HTTP endpoints"
+description: "REST API reference for the ROMP-GPS Spring Boot server, including the ingest endpoint and actuator endpoints."
+---
+
+ROMP-GPS exposes a small HTTP API built with Spring Boot. The primary endpoint receives GPS data parsed from the TCP stream and forwards it to a configurable backend service.
+
+## POST /data/ubicacion
+
+Receives a `GPSData` JSON payload and forwards it to the configured backend service. This endpoint is called internally by the Netty handler pipeline after a GT06 location packet is fully parsed.
+
+<Warning>
+  No authentication is currently implemented on this endpoint. Ensure it is not exposed to untrusted networks without an external authentication layer (reverse proxy, firewall rule, or similar).
+</Warning>
+
+### Request body
+
+`Content-Type: application/json`
+
+<ParamField body="imei" type="string" required>
+  15-digit IMEI of the GPS device, decoded from 8 BCD bytes in the GT06 login packet.
+</ParamField>
+
+<ParamField body="timestamp" type="string" required>
+  Human-readable timestamp in the format `Año: YYYY Mes: MM Dia: DD Hora: HH Minuto: MM Segundo: SS`.
+</ParamField>
+
+<ParamField body="latitud" type="number" required>
+  Decimal degrees latitude. Negative values indicate the South hemisphere.
+</ParamField>
+
+<ParamField body="longitud" type="number" required>
+  Decimal degrees longitude. Negative values indicate the West hemisphere.
+</ParamField>
+
+<ParamField body="velocidad" type="integer" required>
+  Ground speed in km/h (0–255).
+</ParamField>
+
+<ParamField body="gpsValido" type="boolean" required>
+  `true` if the GPS fix is valid (courseStatus bit 10 is set).
+</ParamField>
+
+<ParamField body="acc" type="boolean" required>
+  Ignition/ACC state, last updated by a heartbeat packet.
+</ParamField>
+
+<ParamField body="corteMotor" type="boolean" required>
+  Motor cut state. Always `false` in the current implementation.
+</ParamField>
+
+### Response
+
+<ResponseField name="(body)" type="empty">
+  The endpoint returns **204 No Content** with an empty body on success. No response body is sent.
+</ResponseField>
+
+### Example
+
+<CodeGroup>
+
+```bash cURL
+curl --request POST \
+  --url http://localhost:8080/data/ubicacion \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "imei": "863070012345678",
+    "timestamp": "Año: 2024 Mes: 06 Dia: 15 Hora: 13 Minuto: 45 Segundo: 30",
+    "latitud": -34.603684,
+    "longitud": -58.381592,
+    "velocidad": 42,
+    "gpsValido": true,
+    "acc": true,
+    "corteMotor": false
+  }'
+```
+
+```json request body
+{
+  "imei": "863070012345678",
+  "timestamp": "Año: 2024 Mes: 06 Dia: 15 Hora: 13 Minuto: 45 Segundo: 30",
+  "latitud": -34.603684,
+  "longitud": -58.381592,
+  "velocidad": 42,
+  "gpsValido": true,
+  "acc": true,
+  "corteMotor": false
+}
+```
+
+</CodeGroup>
+
+## Internal backend forwarding
+
+After the controller receives the payload, it delegates to `GpsDataService`, which in turn calls `SendHTTP.EnviaDatos`. `SendHTTP` uses Spring's `RestTemplate` to POST the same `GPSData` object to:
+
+```
+{backend.base-url}/gps/data
+```
+
+Configure the backend URL in `application.properties` (or as an environment variable):
+
+```properties application.properties
+backend.base-url=http://your-backend-host:port
+```
+
+<Note>
+  If `backend.base-url` is not set, the application will fail to start because the `SendHTTP` component requires it via `@Value("${backend.base-url}")`.
+</Note>
+
+## Spring Boot Actuator
+
+Actuator endpoints are available for monitoring and health checks:
+
+| Endpoint | Description |
+|---|---|
+| `GET /actuator/health` | Reports application health status. Returns `{"status": "UP"}` when healthy. |
+| `GET /actuator/info` | Returns application info from `application.properties` (if configured). |
+
+```bash
+curl http://localhost:8080/actuator/health
+# {"status":"UP"}
+```

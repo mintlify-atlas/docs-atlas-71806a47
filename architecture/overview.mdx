@@ -1,0 +1,237 @@
+---
+title: "Architecture Overview"
+description: "How ROMP-GPS routes data from a GT06 GPS tracker over TCP through Netty into a backend HTTP API."
+---
+
+ROMP-GPS is a Spring Boot application that embeds a Netty TCP server to receive binary GT06-protocol frames from GPS trackers, decode them, and forward the parsed data to a backend HTTP API via `RestTemplate`.
+
+## Data Flow
+
+```
+GPS Device
+    │  Binary GT06 frames over TCP
+    ▼
+Netty TCP Server (port 9000)
+    │  NioEventLoopGroup (boss=1, worker=N)
+    ▼
+GpsInitializer  ──►  ChannelPipeline
+    │
+    ▼
+GpsServerHandler  (SimpleChannelInboundHandler<ByteBuf>)
+    │  Parses login / location / heartbeat packets
+    │  Builds GPSData model
+    ▼
+GpsDataService
+    │  Delegates to infrastructure layer
+    ▼
+SendHTTP  (RestTemplate)
+    │  POST {backend.base-url}/gps/data
+    ▼
+Backend HTTP API
+```
+
+## Component Breakdown
+
+| Component | Package | Role |
+|---|---|---|
+| `ServerTcp` | `netty` | Starts/stops the Netty server on port 9000 |
+| `GpsInitializer` | `netty` | Configures the Netty `ChannelPipeline` per connection |
+| `GpsServerHandler` | `netty` | Decodes GT06 frames; maintains per-connection IMEI and ACC state |
+| `GT06Utils` | `netty` | Static helpers: IMEI decode, CRC-16, ACK construction |
+| `GPSData` | `Model` | Immutable value object carrying a single GPS fix |
+| `GpsDataService` | `Service` | Thin service layer that delegates to `SendHTTP` |
+| `SendHTTP` | `Infra` | POSTs `GPSData` JSON to the configured backend URL |
+| `DataController` | `Controller` | REST endpoint `POST /data/ubicacion` for local HTTP ingestion |
+| `ClienteConfig` | `Config` | Produces the `RestTemplate` Spring bean |
+
+---
+
+### ServerTcp
+
+`ServerTcp` is a Spring `@Component` that boots the Netty server during application startup via `@PostConstruct` and tears it down cleanly via `@PreDestroy`.
+
+```java
+@Component
+public class ServerTcp {
+
+    int puerto = 9000;
+
+    private EventLoopGroup aceptarConexiones;
+    private EventLoopGroup procesaDatos;
+
+    @PostConstruct
+    public void iniciarServidor() throws Exception {
+        aceptarConexiones = new NioEventLoopGroup(1); // boss thread
+        procesaDatos = new NioEventLoopGroup();        // worker threads (CPU count)
+
+        ServerBootstrap server = new ServerBootstrap();
+        server
+            .group(aceptarConexiones, procesaDatos)
+            .channel(NioServerSocketChannel.class)
+            .childHandler(new GpsInitializer());
+
+        server.bind(puerto).sync();
+    }
+
+    @PreDestroy
+    public void cerrarServidor() {
+        aceptarConexiones.shutdownGracefully();
+        procesaDatos.shutdownGracefully();
+    }
+}
+```
+
+<Note>
+  The boss group is fixed at **1 thread** — it only accepts incoming TCP connections. The worker group defaults to `2 × CPU cores` and handles all I/O and handler execution.
+</Note>
+
+---
+
+### GpsInitializer
+
+`GpsInitializer` extends `ChannelInitializer<SocketChannel>`. For every new TCP connection Netty calls `initChannel`, which adds `GpsServerHandler` as the sole handler in the pipeline.
+
+```java
+@Component
+public class GpsInitializer extends ChannelInitializer<SocketChannel> {
+
+    @Override
+    protected void initChannel(SocketChannel canal) throws Exception {
+        ChannelPipeline flujo = canal.pipeline();
+        flujo.addLast(new GpsServerHandler());
+    }
+}
+```
+
+---
+
+### GpsServerHandler
+
+`GpsServerHandler` is annotated `@ChannelHandler.Sharable` and extends `SimpleChannelInboundHandler<ByteBuf>`. It holds two pieces of per-connection mutable state:
+
+- `imei` — populated on the first `0x01` Login packet.
+- `accOn` — updated on every `0x13` Heartbeat packet from bit 2 of the terminal info byte.
+
+The `channelRead0` method loops over all complete GT06 frames in the incoming buffer, dispatching each by protocol byte:
+
+| Protocol byte | Method | Server response |
+|---|---|---|
+| `0x01` | `login()` | ACK via `GT06Utils.ACK(serial)` |
+| `0x12` | `ubicacion()` | *(none — data is forwarded upstream)* |
+| `0x13` | `heartbeat()` | ACK via `GT06Utils.ACKHeartbeat(serial)` |
+
+---
+
+### GT06Utils
+
+A stateless utility class with three static methods:
+
+- `decodificarIMEI(byte[])` — extracts 15-digit IMEI from 8 BCD-encoded bytes.
+- `calcularCRC(byte[])` — CRC-16/MCRF4XX using polynomial `0x8408`.
+- `ACK(short serial)` — constructs a login ACK `ByteBuf`.
+- `ACKHeartbeat(short serial)` — constructs a heartbeat ACK `ByteBuf`.
+
+See [GT06 Protocol](/architecture/gt06-protocol) for full details on the binary format.
+
+---
+
+### GPSData
+
+An immutable Java model carrying one GPS fix:
+
+```java
+public class GPSData {
+    private final String  imei;
+    private final String  timestamp;
+    private final double  latitud;
+    private final double  longitud;
+    private final int     velocidad;
+    private final boolean gpsValido;
+    private final boolean acc;
+    private final boolean corteMotor;
+}
+```
+
+---
+
+### GpsDataService
+
+A thin service layer that accepts a `GPSData` object and delegates to `SendHTTP`:
+
+```java
+public class GpsDataService {
+
+    private final SendHTTP backendClient;
+
+    public void recibirData(GPSData gpsData) {
+        backendClient.EnviaDatos(gpsData);
+    }
+}
+```
+
+---
+
+### SendHTTP
+
+`SendHTTP` is a Spring `@Component` injected with a `RestTemplate` bean (provided by `ClienteConfig`) and the `backend.base-url` application property. It serializes `GPSData` as JSON and POSTs it to the backend:
+
+```java
+@Component
+public class SendHTTP {
+
+    private final RestTemplate restTemplate;
+    private final String backendUrl; // from ${backend.base-url}
+
+    public void EnviaDatos(GPSData gpsData) {
+        String url = backendUrl + "/gps/data";
+        restTemplate.postForObject(url, gpsData, Void.class);
+    }
+}
+```
+
+<Note>
+  Configure the backend target in `application.properties`:
+  ```properties
+  backend.base-url=http://your-api-host:8080
+  ```
+</Note>
+
+---
+
+### DataController
+
+`DataController` exposes a local REST endpoint that mirrors the upstream API shape, allowing other services to push `GPSData` directly into the processing pipeline over HTTP:
+
+```java
+@RestController
+@RequestMapping("/data/ubicacion")
+public class DataController {
+
+    @PostMapping
+    public ResponseEntity<Void> Receive(@RequestBody GPSData gpsData) {
+        gpsDataService.recibirData(gpsData);
+        return ResponseEntity.noContent().build();
+    }
+}
+```
+
+## Thread Model
+
+<Steps>
+  <Step title="Connection accepted (boss thread)">
+    The single boss `NioEventLoopGroup` thread accepts the TCP connection and hands the `SocketChannel` to a worker thread.
+  </Step>
+  <Step title="Channel initialized (worker thread)">
+    The assigned worker thread calls `GpsInitializer.initChannel`, adding `GpsServerHandler` to the pipeline.
+  </Step>
+  <Step title="Data received (worker thread)">
+    All subsequent `channelRead0` calls for that connection run on the same worker thread — no synchronization is needed for per-channel state (`imei`, `accOn`).
+  </Step>
+  <Step title="HTTP forwarded (worker thread)">
+    `SendHTTP.EnviaDatos` is called synchronously from the worker thread. The blocking `RestTemplate` call holds the worker for the duration of the HTTP round-trip.
+  </Step>
+</Steps>
+
+<Warning>
+  Because `SendHTTP` uses a blocking `RestTemplate`, a slow or unresponsive backend will stall the Netty worker thread handling that GPS connection. For high-throughput deployments, consider offloading the HTTP call to a separate executor or switching to a non-blocking HTTP client.
+</Warning>

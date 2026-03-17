@@ -1,0 +1,164 @@
+---
+title: "Deployment"
+description: "Build and run ROMP-GPS on a bare-metal or virtual machine using the Maven fat JAR."
+---
+
+## System requirements
+
+| Requirement | Minimum version |
+| ----------- | --------------- |
+| Java (JDK or JRE) | 17 |
+| Maven | 3.x (or use the included `mvnw` wrapper) |
+
+<Note>
+  The Maven wrapper (`mvnw` / `mvnw.cmd`) is bundled in the repository. You do not need Maven
+  installed globally if you use it.
+</Note>
+
+## Building the application
+
+<Steps>
+  <Step title="Clone or download the source">
+    Ensure you have the `servidor-tpc` source directory available locally.
+  </Step>
+
+  <Step title="Run the Maven package goal">
+    ```bash
+    ./mvnw clean package
+    ```
+
+    This compiles the code, runs tests, and produces a self-contained fat JAR in `target/`:
+
+    ```
+    target/servidor-tpc-0.0.1-SNAPSHOT.jar
+    ```
+
+    <Tip>
+      Skip tests during the build by appending `-DskipTests` if you want a faster iteration cycle:
+
+      ```bash
+      ./mvnw clean package -DskipTests
+      ```
+    </Tip>
+  </Step>
+</Steps>
+
+## Running the JAR
+
+### Basic startup
+
+```bash
+java -jar target/servidor-tpc-0.0.1-SNAPSHOT.jar
+```
+
+On successful startup you will see the following line in the console output:
+
+```
+TCP GPS Server escuchando en puerto 9000
+```
+
+This confirms that the Netty TCP server is bound and ready to accept connections from GPS devices.
+
+### Overriding configuration at runtime
+
+Pass Spring Boot property overrides as command-line arguments:
+
+```bash
+java -jar target/servidor-tpc-0.0.1-SNAPSHOT.jar \
+  --backend.base-url=http://my-backend:8081 \
+  --server.port=9090
+```
+
+Or use environment variables (Spring Boot maps `BACKEND_BASE_URL` → `backend.base-url`):
+
+```bash
+export BACKEND_BASE_URL=http://my-backend:8081
+java -jar target/servidor-tpc-0.0.1-SNAPSHOT.jar
+```
+
+See [Configuration](/operations/configuration) for the full list of properties.
+
+## Firewall rules
+
+Open the following ports on the host before starting the application:
+
+| Port | Protocol | Purpose |
+| ---- | -------- | ------- |
+| 9000 | TCP | Inbound connections from GT06 GPS trackers |
+| 8080 | TCP | HTTP API and Spring Boot Actuator |
+
+## Health check
+
+Once the application is running, verify it is healthy via the Actuator endpoint:
+
+```bash
+curl http://localhost:8080/actuator/health
+```
+
+Expected response:
+
+```json
+{"status":"UP"}
+```
+
+## Running as a systemd service
+
+For production deployments, run ROMP-GPS as a managed systemd service so it restarts automatically on failure or reboot.
+
+<Steps>
+  <Step title="Create a dedicated system user">
+    ```bash
+    sudo useradd -r -s /bin/false romp-gps
+    ```
+  </Step>
+
+  <Step title="Copy the JAR to a stable location">
+    ```bash
+    sudo mkdir -p /opt/romp-gps
+    sudo cp target/servidor-tpc-0.0.1-SNAPSHOT.jar /opt/romp-gps/app.jar
+    sudo chown -R romp-gps:romp-gps /opt/romp-gps
+    ```
+  </Step>
+
+  <Step title="Create the service unit file">
+    ```ini /etc/systemd/system/romp-gps.service
+    [Unit]
+    Description=ROMP-GPS TCP Server
+    After=network.target
+
+    [Service]
+    User=romp-gps
+    ExecStart=/usr/bin/java -jar /opt/romp-gps/app.jar
+    Environment=BACKEND_BASE_URL=http://my-backend:8081
+    Restart=on-failure
+    RestartSec=5
+    StandardOutput=journal
+    StandardError=journal
+
+    [Install]
+    WantedBy=multi-user.target
+    ```
+  </Step>
+
+  <Step title="Enable and start the service">
+    ```bash
+    sudo systemctl daemon-reload
+    sudo systemctl enable romp-gps
+    sudo systemctl start romp-gps
+    ```
+  </Step>
+
+  <Step title="Verify the service is running">
+    ```bash
+    sudo systemctl status romp-gps
+    journalctl -u romp-gps -f
+    ```
+
+    Look for `TCP GPS Server escuchando en puerto 9000` in the journal output.
+  </Step>
+</Steps>
+
+<Warning>
+  The TCP port (9000) is hardcoded in the source. If you need to change it, you must modify
+  `ServerTcp.java` and rebuild the JAR.
+</Warning>

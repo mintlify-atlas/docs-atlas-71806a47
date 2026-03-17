@@ -1,0 +1,151 @@
+---
+title: "Troubleshooting"
+description: "Common problems and solutions for running ROMP-GPS in development and production."
+---
+
+## Common issues
+
+<AccordionGroup>
+
+  <Accordion title="Port 9000 already in use">
+    Another process on the host is already bound to TCP port 9000. Netty cannot start the GPS listener.
+
+    **Find the conflicting process:**
+
+    ```bash
+    lsof -i :9000
+    ```
+
+    **Kill the process** (replace `<PID>` with the process ID from the output above):
+
+    ```bash
+    kill -9 <PID>
+    ```
+
+    **Or reconfigure ROMP-GPS** to use a different port in `application.properties`:
+
+    ```properties
+    gps.server.port=9001
+    ```
+  </Accordion>
+
+  <Accordion title="GPS device connects but no data is received">
+    The device establishes a TCP connection but the server does not process any packets.
+
+    - Confirm the device firmware is configured to use the **GT06 protocol** (not GT02, JT701, or another variant).
+    - Inspect raw bytes with a packet capture (`tcpdump -i any -X port 9000`) and verify the first two bytes of every packet are `0x78 0x78`. The Netty handler silently skips packets that do not start with these bytes.
+    - Ensure the device is sending a **login packet** (protocol byte `0x01`) before location packets. The server stores the IMEI from the login packet; location data is discarded if no login has been received.
+  </Accordion>
+
+  <Accordion title="Backend forwarding fails">
+    Location data is received from the device but not delivered to the backend service.
+
+    1. Verify `backend.base-url` is correctly set in `application.properties` or as the `BACKEND_BASE_URL` environment variable.
+    2. Confirm the backend service is running and reachable from the ROMP-GPS host.
+    3. Verify the backend exposes a `POST /gps/data` endpoint that accepts a `GPSData` JSON body.
+    4. Check the application logs for `RestClientException` or connection-refused errors.
+
+    ```properties
+    # Correct format — no trailing slash
+    backend.base-url=http://192.168.1.50:8081
+    ```
+  </Accordion>
+
+  <Accordion title="IMEI shows as wrong value">
+    The IMEI logged or forwarded does not match the value printed on the device.
+
+    The server decodes the IMEI using BCD (Binary-Coded Decimal): both nibbles of each of the 8 login bytes are extracted as individual digits, yielding 16 characters. GT06 devices typically pad a 15-digit IMEI with a leading zero, so the decoded string may have a `0` prefix.
+
+    - Capture the raw login packet bytes with `tcpdump` or Wireshark and manually decode them to verify the source data.
+    - Compare the decoded output against the IMEI on the device label (15 digits).
+    - If the leading character is always `0`, slice it off — this is expected GT06 padding behavior.
+  </Accordion>
+
+  <Accordion title="Server starts but immediately exits">
+    The JVM process terminates shortly after launch.
+
+    Likely causes:
+
+    - **Port conflict:** Netty or the Spring HTTP server (port 8080) cannot bind. Review the log for `BindException` or `Address already in use`.
+    - **Missing configuration:** A required property such as `backend.base-url` is not set, causing the Spring `ApplicationContext` to fail during startup. Look for `BeanCreationException` or `UnsatisfiedDependencyException` in the logs.
+    - **Out of memory:** The JVM ran out of heap space. Increase with `-Xmx256m` or higher.
+
+    Always inspect the full stack trace in the log; the root cause is usually near the bottom.
+  </Accordion>
+
+  <Accordion title="Docker container: GPS devices can't connect">
+    Devices can reach the host but the TCP connection to port 9000 is refused or times out.
+
+    The `Dockerfile` only `EXPOSE`s port **8080** (the Spring HTTP port). Port 9000 (the Netty TCP listener) must be explicitly published when running the container:
+
+    ```bash
+    docker run -p 8080:8080 -p 9000:9000 romp-gps
+    ```
+
+    Without `-p 9000:9000`, Docker does not forward incoming TCP connections on port 9000 to the container, even if the Netty server inside is listening.
+
+    <Warning>
+      If you are using Docker Compose, add both ports to the `ports` list for the service.
+    </Warning>
+
+    ```yaml docker-compose.yml
+    services:
+      romp-gps:
+        image: romp-gps
+        ports:
+          - "8080:8080"
+          - "9000:9000"
+    ```
+  </Accordion>
+
+</AccordionGroup>
+
+## Enabling debug logging
+
+Add the following to `application.properties` to get verbose output from the Netty pipeline and Spring internals:
+
+```properties application.properties
+logging.level.com.servidortpc=DEBUG
+logging.level.io.netty=DEBUG
+logging.level.org.springframework.web=DEBUG
+```
+
+Or pass it at runtime:
+
+```bash
+java -jar romp-gps.jar \
+  --logging.level.com.servidortpc=DEBUG \
+  --logging.level.io.netty=DEBUG
+```
+
+## Log messages reference
+
+The following messages appear in stdout (via `System.out.println` in the Netty handler). Use them to confirm normal operation:
+
+| Message | Meaning |
+|---|---|
+| `GPS Conectado: /192.168.1.x:PORT` | A device opened a TCP connection to the Netty server. |
+| `Serial recibido: XXXX` | A login packet was received; the serial number is shown in hex. |
+| `IMEI: 123456789012345` | The IMEI was successfully decoded from the login packet. |
+| `ACK enviado: 78 78 05 01 ...` | The server sent a login acknowledgement back to the device. |
+| `Protocolo recibido: 12` | A location packet (protocol `0x12`) was received. |
+| `Heartbeat recibido` | A heartbeat packet (protocol `0x13`) was received and ACK'd. |
+| `GPS desconectado` | The device closed or dropped the TCP connection. |
+
+### Example startup sequence
+
+```
+  .   ____          _            __ _ _
+ /\\ / ___'_ __ _ _(_)_ __  __ _ \ \ \ \
+...
+Started ServidorTpcApplication in 2.341 seconds
+GPS Conectado: /192.168.1.42:51234
+Serial recibido: 0001
+IMEI: 863070012345678
+ACK enviado: 78 78 05 01 00 01 D9 DC 0D 0A
+Protocolo recibido: 12
+Fecha: 2024-06-15 13:45:30, Lat: -34.603684, Lon: -58.381592, Velocidad: 42 km/h, GPS valido: true
+Heartbeat recibido
+Terminal info: 05
+Señal GSM: 18
+```

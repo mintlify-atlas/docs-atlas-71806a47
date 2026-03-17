@@ -1,0 +1,379 @@
+---
+title: "GT06 Protocol"
+description: "Binary frame structure, protocol types, IMEI decoding, CRC-16, and ACK construction for the GT06 GPS tracker protocol."
+---
+
+GT06 is a compact binary protocol used by many Chinese GPS tracker hardware modules. ROMP-GPS implements login (`0x01`), location (`0x12`), and heartbeat (`0x13`) packet types.
+
+## Packet Frame Structure
+
+Every GT06 packet follows the same outer envelope:
+
+```
+┌────────┬────────┬──────────┬──────────┬─────────────────┬──────────┬──────────┬────────┬────────┐
+│  0x78  │  0x78  │  Length  │ Protocol │     Payload     │  CRC[0]  │  CRC[1]  │  0x0D  │  0x0A  │
+│ 1 byte │ 1 byte │  1 byte  │  1 byte  │  (Length-3 B)   │  1 byte  │  1 byte  │ 1 byte │ 1 byte │
+└────────┴────────┴──────────┴──────────┴─────────────────┴──────────┴──────────┴────────┴────────┘
+```
+
+| Field | Size | Description |
+|---|---|---|
+| Start bytes | 2 bytes | Always `0x78 0x78` |
+| Length | 1 byte | Byte count from **Protocol** through the end of the serial number (exclusive of CRC and end bytes) |
+| Protocol | 1 byte | Identifies the packet type |
+| Payload | variable | Protocol-specific content |
+| CRC | 2 bytes | CRC-16/MCRF4XX over `[Length, Protocol, …, Serial]` |
+| End bytes | 2 bytes | Always `0x0D 0x0A` |
+
+<Note>
+  The **Length** field counts bytes starting at Protocol up to and including the 2-byte serial number at the end of the payload — it does **not** include the two start bytes, the length byte itself, the CRC, or the end bytes.
+</Note>
+
+The server validates the start bytes in `GpsServerHandler.channelRead0`:
+
+```java
+byte primerByte  = paquete.readByte();
+byte segundoByte = paquete.readByte();
+
+if (primerByte != 0x78 || segundoByte != 0x78) {
+    paquete.resetReaderIndex();
+    paquete.readByte(); // skip one byte and retry
+    continue;
+}
+```
+
+---
+
+## Protocol Types
+
+<Tabs>
+  <Tab title="0x01 — Login">
+
+### Login Packet (`0x01`)
+
+Sent by the tracker immediately after establishing a TCP connection to register its IMEI with the server.
+
+**Packet layout:**
+
+```
+78 78  │ 11  │ 01  │ [8 bytes IMEI BCD] │ [2 bytes serial] │ [2 bytes CRC] │ 0D 0A
+```
+
+| Field | Size | Description |
+|---|---|---|
+| Start | 2 bytes | `0x78 0x78` |
+| Length | 1 byte | `0x11` (17) |
+| Protocol | 1 byte | `0x01` |
+| IMEI | 8 bytes | BCD-encoded 15-digit IMEI (see IMEI Decoding below) |
+| Serial | 2 bytes | Packet sequence number |
+| CRC | 2 bytes | CRC-16 over `[Length, Protocol, Serial]` bytes |
+| End | 2 bytes | `0x0D 0x0A` |
+
+**Example raw frame:**
+```
+78 78 11 01 08 60 25 84 03 60 27 43 00 01 FA 6D 0D 0A
+```
+
+**Server handling (`GpsServerHandler.login`):**
+
+```java
+private void login(ChannelHandlerContext contexto, ByteBuf paquete) {
+    // Read 8 BCD-encoded IMEI bytes
+    byte[] imeiBytes = new byte[8];
+    paquete.readBytes(imeiBytes);
+
+    imei = GT06Utils.decodificarIMEI(imeiBytes);
+
+    short serial = paquete.readShort();
+
+    // Build and send ACK
+    ByteBuf respuesta_ack = GT06Utils.ACK(serial);
+    contexto.writeAndFlush(respuesta_ack);
+}
+```
+
+**ACK response frame:**
+
+```
+78 78 05 01 [serial hi] [serial lo] [crc lo] [crc hi] 0D 0A
+```
+
+  </Tab>
+  <Tab title="0x12 — Location">
+
+### Location Packet (`0x12`)
+
+Sent periodically to report the current GPS fix.
+
+**Packet layout:**
+
+```
+78 78 │ length │ 12 │ YY MM DD HH mm SS │ reserved │ lat(4) │ lon(4) │ speed(1) │ courseStatus(2) │ serial(2) │ CRC(2) │ 0D 0A
+```
+
+| Field | Size | Description |
+|---|---|---|
+| Start | 2 bytes | `0x78 0x78` |
+| Protocol | 1 byte | `0x12` |
+| Year | 1 byte | Two-digit year offset (`2000 + value`) |
+| Month | 1 byte | 1–12 |
+| Day | 1 byte | 1–31 |
+| Hour | 1 byte | 0–23 |
+| Minute | 1 byte | 0–59 |
+| Second | 1 byte | 0–59 |
+| Reserved | 1 byte | Skipped (GPS satellite count in some firmware variants) |
+| Latitude | 4 bytes | Raw integer; divide by `1800000.0` for decimal degrees |
+| Longitude | 4 bytes | Raw integer; divide by `1800000.0` for decimal degrees |
+| Speed | 1 byte | Speed in km/h |
+| Course/Status | 2 bytes | Packed flags + course over ground |
+| Serial | 2 bytes | Packet sequence number |
+| CRC | 2 bytes | CRC-16 |
+| End | 2 bytes | `0x0D 0x0A` |
+
+**Coordinate conversion:**
+
+```java
+int latitudCruda  = paquete.readInt();
+int longitudCruda = paquete.readInt();
+
+double latitud  = latitudCruda  / 1800000.0;
+double longitud = longitudCruda / 1800000.0;
+```
+
+**Course/Status bit flags:**
+
+The `courseStatus` field is a 16-bit unsigned integer. ROMP-GPS reads three hemisphere/validity flags:
+
+| Bit | Mask | Meaning when set |
+|---|---|---|
+| 10 | `0x0400` | GPS fix is valid |
+| 11 | `0x0800` | Longitude is West |
+| 12 | `0x1000` | Latitude is South |
+
+```java
+int courseStatus = paquete.readUnsignedShort();
+
+boolean gpsValido = (courseStatus & 0x0400) != 0;
+boolean oeste     = (courseStatus & 0x0800) != 0;
+boolean sur       = (courseStatus & 0x1000) != 0;
+
+if (sur)   latitud  = -latitud;
+if (oeste) longitud = -longitud;
+```
+
+<Note>
+  The server does **not** send an ACK for location packets. The tracker continues sending fixes at its configured interval regardless.
+</Note>
+
+  </Tab>
+  <Tab title="0x13 — Heartbeat">
+
+### Heartbeat Packet (`0x13`)
+
+Sent at regular intervals to keep the TCP connection alive and report ignition (ACC) and signal status.
+
+**Packet layout:**
+
+```
+78 78 │ 05 │ 13 │ terminalInfo(1) │ gsmLevel(1) │ serial(2) │ CRC(2) │ 0D 0A
+```
+
+| Field | Size | Description |
+|---|---|---|
+| Start | 2 bytes | `0x78 0x78` |
+| Length | 1 byte | `0x05` |
+| Protocol | 1 byte | `0x13` |
+| Terminal Info | 1 byte | Packed status flags (see below) |
+| GSM Level | 1 byte | GSM signal strength (0–31) |
+| Serial | 2 bytes | Packet sequence number |
+| CRC | 2 bytes | CRC-16 |
+| End | 2 bytes | `0x0D 0x0A` |
+
+**Terminal Info byte:**
+
+| Bit | Mask | Meaning |
+|---|---|---|
+| 2 | `0x04` | ACC / ignition ON |
+
+```java
+private void heartbeat(ChannelHandlerContext contexto, ByteBuf contenido) {
+    byte terminalInfo = contenido.readByte();
+    byte nivelGsm     = contenido.readByte();
+    short serial      = contenido.readShort();
+
+    accOn = (terminalInfo & 0x04) != 0; // update per-connection ACC state
+
+    ByteBuf ack = GT06Utils.ACKHeartbeat(serial);
+    contexto.writeAndFlush(ack);
+}
+```
+
+**ACK response frame:**
+
+```
+78 78 05 13 [serial hi] [serial lo] [crc hi] [crc lo] 0D 0A
+```
+
+  </Tab>
+</Tabs>
+
+---
+
+## IMEI Decoding
+
+GT06 encodes the 15-digit IMEI as 8 BCD (Binary-Coded Decimal) bytes. Each byte stores two decimal digits — one per nibble (4 bits).
+
+**Example:** IMEI `860258403602743`
+
+```
+Byte index:  0     1     2     3     4     5     6     7
+Hex value:  86    02    58    40    36    02    74    30
+High nibble: 8     0     5     4     3     0     7     3
+Low  nibble: 6     2     8     0     6     2     4     0
+Decoded:    86    02    58    40    36    02    74    3_   → trim trailing zero → 860258403602743
+```
+
+**`GT06Utils.decodificarIMEI` implementation:**
+
+```java
+public static String decodificarIMEI(byte[] bytes) {
+    StringBuilder imei = new StringBuilder();
+    for (byte b : bytes) {
+        imei.append((b >> 4) & 0x0F); // high nibble
+        imei.append(b & 0x0F);        // low nibble
+    }
+    return imei.toString(); // 16 chars; last digit is padding
+}
+```
+
+<Note>
+  The decoded string is 16 characters long because 8 bytes × 2 nibbles = 16 digits. The 16th digit is a padding zero introduced by the BCD encoding of a 15-digit IMEI.
+</Note>
+
+---
+
+## CRC-16 Algorithm
+
+ROMP-GPS uses **CRC-16/MCRF4XX** (also known as CRC-16/IBM-SDLC reflected). It processes the bytes from **Length** through the end of the **Serial** field.
+
+| Parameter | Value |
+|---|---|
+| Polynomial | `0x8408` (reflected `0x1021`) |
+| Initial value | `0xFFFF` |
+| Final XOR | `0xFFFF` (bitwise NOT at the end) |
+| Input reflection | Yes |
+| Output reflection | Yes |
+
+**`GT06Utils.calcularCRC` implementation:**
+
+```java
+public static int calcularCRC(byte[] data) {
+    int crc = 0xFFFF;
+    for (byte b : data) {
+        crc ^= (b & 0xFF);
+        for (int i = 0; i < 8; i++) {
+            if ((crc & 1) != 0) {
+                crc = (crc >> 1) ^ 0x8408; // reflected polynomial
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    crc = ~crc;           // final XOR with 0xFFFF
+    return crc & 0xFFFF;  // mask to 16 bits
+}
+```
+
+**Bytes covered by the CRC for each packet type:**
+
+| Packet | CRC input bytes |
+|---|---|
+| Login ACK | `[0x05, 0x01, serialHigh, serialLow]` |
+| Heartbeat ACK | `[0x05, 0x13, serialHigh, serialLow]` |
+
+---
+
+## ACK Packet Construction
+
+<Tabs>
+  <Tab title="Login ACK">
+
+`GT06Utils.ACK(short serial)` builds the login acknowledgement:
+
+```java
+public static ByteBuf ACK(short serial) {
+    ByteBuf paquete = Unpooled.buffer();
+
+    paquete.writeByte(0x78);           // start byte 1
+    paquete.writeByte(0x78);           // start byte 2
+    paquete.writeByte(0x05);           // length = 5
+    paquete.writeByte(0x01);           // protocol: login
+    paquete.writeShort(serial);        // echo serial from request
+
+    // CRC covers: length + protocol + serial
+    byte[] crcData = {
+        0x05,
+        0x01,
+        (byte) (serial >> 8),
+        (byte) (serial & 0xFF)
+    };
+    int crc = calcularCRC(crcData);
+
+    // GT06 expects CRC in little-endian order
+    paquete.writeByte(crc & 0xFF);
+    paquete.writeByte((crc >> 8) & 0xFF);
+
+    paquete.writeByte(0x0D);
+    paquete.writeByte(0x0A);
+
+    return paquete;
+}
+```
+
+**Example ACK for serial `0x0001`:**
+
+```
+78 78 05 01 00 01 [crc_lo] [crc_hi] 0D 0A
+```
+
+<Warning>
+  The login ACK writes CRC bytes in **little-endian** order (`crc & 0xFF` first). This differs from the heartbeat ACK, which uses `writeShort` (big-endian). Verify byte order if implementing a compatible client.
+</Warning>
+
+  </Tab>
+  <Tab title="Heartbeat ACK">
+
+`GT06Utils.ACKHeartbeat(short serial)` builds the heartbeat acknowledgement:
+
+```java
+public static ByteBuf ACKHeartbeat(short serial) {
+    ByteBuf buffer = Unpooled.buffer();
+
+    buffer.writeByte(0x78);
+    buffer.writeByte(0x78);
+    buffer.writeByte(0x05);            // length = 5
+    buffer.writeByte(0x13);            // protocol: heartbeat
+    buffer.writeShort(serial);         // echo serial from request
+
+    // CRC covers bytes [2..5]: length + protocol + serial
+    byte[] datos = new byte[buffer.readableBytes() - 2];
+    buffer.getBytes(2, datos);
+    int crc = calcularCRC(datos);
+
+    buffer.writeShort(crc);            // CRC in big-endian via writeShort
+
+    buffer.writeByte(0x0D);
+    buffer.writeByte(0x0A);
+
+    return buffer;
+}
+```
+
+**Example ACK for serial `0x0042`:**
+
+```
+78 78 05 13 00 42 [crc_hi] [crc_lo] 0D 0A
+```
+
+  </Tab>
+</Tabs>

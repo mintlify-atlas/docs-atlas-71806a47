@@ -1,0 +1,123 @@
+---
+title: "Configuration"
+description: "All configuration properties available in ROMP-GPS and how to override them at runtime."
+---
+
+ROMP-GPS is configured through `src/main/resources/application.properties`. Most values can be overridden at startup without rebuilding the application.
+
+## application.properties
+
+```properties application.properties
+spring.application.name=ServidorTPC
+
+backend.base-url=http://localhost:8081
+```
+
+These are the only two properties defined in the default configuration file. All other Spring Boot defaults apply.
+
+## Configuration reference
+
+<ParamField path="spring.application.name" type="string" default="ServidorTPC">
+  The application name reported by Spring Boot in logs and Actuator endpoints.
+</ParamField>
+
+<ParamField path="backend.base-url" type="string" default="http://localhost:8081">
+  Base URL of the backend service that receives parsed GPS data. ROMP-GPS performs an HTTP POST to
+  `{backend.base-url}/gps/data` for every valid GPS frame it decodes. This value is injected
+  via `@Value("${backend.base-url}")` into the `SendHTTP` component.
+</ParamField>
+
+## Ports
+
+| Port | Protocol | Source | Configurable |
+| ---- | -------- | ------ | ------------ |
+| 9000 | TCP | Netty (`ServerTcp.java`) | No — hardcoded |
+| 8080 | HTTP | Spring Boot embedded server | Yes — `server.port` |
+
+<Warning>
+  The TCP port is hardcoded to `9000` in `ServerTcp.java`. There is currently no property to
+  change it without modifying and recompiling the source code.
+</Warning>
+
+## Spring Boot Actuator
+
+The `spring-boot-starter-actuator` dependency is included. Actuator management endpoints are
+available on the HTTP server (port 8080) at the default `/actuator` prefix.
+
+Useful endpoints out of the box:
+
+| Endpoint | Description |
+| -------- | ----------- |
+| `GET /actuator/health` | Liveness and readiness status |
+| `GET /actuator/info` | Application metadata |
+| `GET /actuator/metrics` | JVM and HTTP metrics |
+
+<Tip>
+  To expose additional Actuator endpoints, add the following to `application.properties`:
+
+  ```properties
+  management.endpoints.web.exposure.include=health,info,metrics,env
+  ```
+</Tip>
+
+## Overriding properties at runtime
+
+Spring Boot supports three override mechanisms, in descending priority:
+
+### 1. Environment variables
+
+Spring Boot maps environment variables to property keys by converting to uppercase and replacing
+dots and hyphens with underscores.
+
+```bash
+export BACKEND_BASE_URL=http://my-backend:8081
+java -jar target/servidor-tpc-0.0.1-SNAPSHOT.jar
+```
+
+### 2. Command-line arguments
+
+Pass `--property=value` flags directly to the JAR:
+
+```bash
+java -jar target/servidor-tpc-0.0.1-SNAPSHOT.jar \
+  --backend.base-url=http://my-backend:8081 \
+  --server.port=9090
+```
+
+### 3. External properties file
+
+Place an `application.properties` file in the working directory alongside the JAR. Spring Boot
+automatically loads it, overriding the bundled defaults.
+
+```bash
+echo "backend.base-url=http://my-backend:8081" > application.properties
+java -jar target/servidor-tpc-0.0.1-SNAPSHOT.jar
+```
+
+## How backend URL injection works
+
+The `SendHTTP` component receives `backend.base-url` through constructor injection:
+
+```java SendHTTP.java
+@Component
+public class SendHTTP {
+
+    private final RestTemplate restTemplate;
+    private final String backendUrl;
+
+    public SendHTTP(RestTemplate restTemplate,
+                    @Value("${backend.base-url}") String backendUrl) {
+        this.restTemplate = restTemplate;
+        this.backendUrl = backendUrl;
+    }
+
+    public void EnviaDatos(GPSData gpsData) {
+        String url = backendUrl + "/gps/data";
+        restTemplate.postForObject(url, gpsData, Void.class);
+    }
+}
+```
+
+At startup, Spring resolves `${backend.base-url}` from the property sources in priority order.
+If the property is missing entirely, the application will fail to start with a
+`BeanCreationException`.

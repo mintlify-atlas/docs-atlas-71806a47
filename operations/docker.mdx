@@ -1,0 +1,179 @@
+---
+title: "Docker"
+description: "Build and run ROMP-GPS as a Docker container, including a Docker Compose example with a backend service."
+---
+
+## Dockerfile
+
+The repository ships with the following `Dockerfile`:
+
+```dockerfile Dockerfile
+FROM eclipse-temurin:17-jdk
+
+WORKDIR /app
+
+COPY target/*.jar app.jar
+
+EXPOSE 8080
+
+ENTRYPOINT ["java", "-jar", "app.jar"]
+```
+
+<Warning>
+  The `Dockerfile` only declares `EXPOSE 8080` (the Spring Boot HTTP port). The Netty TCP port
+  **9000** is not listed in `EXPOSE` and must be explicitly published with `-p 9000:9000` when
+  running the container, otherwise GPS devices will not be able to connect.
+</Warning>
+
+## Building the image
+
+The Dockerfile relies on a pre-built JAR in `target/`, so you must run the Maven build first.
+
+<Steps>
+  <Step title="Build the fat JAR">
+    ```bash
+    ./mvnw clean package
+    ```
+
+    This produces `target/servidor-tpc-0.0.1-SNAPSHOT.jar`.
+  </Step>
+
+  <Step title="Build the Docker image">
+    ```bash
+    docker build -t romp-gps .
+    ```
+
+    Tag with a version for production use:
+
+    ```bash
+    docker build -t romp-gps:0.0.1 .
+    ```
+  </Step>
+</Steps>
+
+## Running the container
+
+Publish both ports and provide the backend URL via an environment variable:
+
+```bash
+docker run \
+  -p 9000:9000 \
+  -p 8080:8080 \
+  -e BACKEND_BASE_URL=http://backend:8081 \
+  romp-gps
+```
+
+| Flag | Purpose |
+| ---- | ------- |
+| `-p 9000:9000` | Exposes the Netty TCP server to GPS devices |
+| `-p 8080:8080` | Exposes the Spring Boot HTTP server and Actuator |
+| `-e BACKEND_BASE_URL=...` | Overrides `backend.base-url` for this container |
+
+<Tip>
+  Run the container in the background with `-d` and give it a name for easier management:
+
+  ```bash
+  docker run -d --name romp-gps \
+    -p 9000:9000 \
+    -p 8080:8080 \
+    -e BACKEND_BASE_URL=http://backend:8081 \
+    romp-gps
+  ```
+</Tip>
+
+## Health check
+
+```bash
+curl http://localhost:8080/actuator/health
+```
+
+Expected response:
+
+```json
+{"status":"UP"}
+```
+
+## Docker Compose
+
+The following `compose.yaml` example runs ROMP-GPS alongside a backend service on a shared
+network. The backend service name is used as the hostname inside the Docker network.
+
+```yaml compose.yaml
+services:
+  romp-gps:
+    build: .
+    ports:
+      - "9000:9000"   # GT06 GPS tracker connections
+      - "8080:8080"   # HTTP API / Actuator
+    environment:
+      BACKEND_BASE_URL: http://backend:8081
+    depends_on:
+      - backend
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/actuator/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  backend:
+    image: my-backend:latest   # replace with your backend image
+    ports:
+      - "8081:8081"
+    restart: unless-stopped
+```
+
+Start the stack:
+
+```bash
+docker compose up -d
+```
+
+View ROMP-GPS logs:
+
+```bash
+docker compose logs -f romp-gps
+```
+
+Look for `TCP GPS Server escuchando en puerto 9000` to confirm the TCP listener is active.
+
+## Network and volume considerations
+
+**Custom Docker network**
+
+When using `docker run` (without Compose), create a dedicated bridge network so that ROMP-GPS
+can resolve the backend by hostname:
+
+```bash
+docker network create romp-net
+
+docker run -d --name backend --network romp-net my-backend:latest
+
+docker run -d --name romp-gps \
+  --network romp-net \
+  -p 9000:9000 \
+  -p 8080:8080 \
+  -e BACKEND_BASE_URL=http://backend:8081 \
+  romp-gps
+```
+
+**Persistent configuration**
+
+To supply an external `application.properties` without rebuilding the image, mount it as a
+read-only volume into the container's working directory:
+
+```bash
+docker run -d --name romp-gps \
+  -p 9000:9000 \
+  -p 8080:8080 \
+  -v "$(pwd)/application.properties:/app/application.properties:ro" \
+  romp-gps
+```
+
+Spring Boot automatically picks up `application.properties` from the working directory (`/app`),
+overriding the bundled defaults.
+
+<Note>
+  The base image (`eclipse-temurin:17-jdk`) includes a full JDK. For smaller production images,
+  consider switching to `eclipse-temurin:17-jre` in the `FROM` line and rebuilding.
+</Note>

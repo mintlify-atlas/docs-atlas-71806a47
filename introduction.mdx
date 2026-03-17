@@ -1,0 +1,70 @@
+---
+title: "Introduction"
+description: "ROMP-GPS is a high-performance TCP server that bridges GT06-protocol GPS trackers to your backend system."
+---
+
+## What is ROMP-GPS?
+
+ROMP-GPS is a Spring Boot application that acts as a protocol bridge between hardware GPS tracking devices and modern HTTP-based backend systems. It listens for incoming TCP connections from GT06-compatible GPS trackers, decodes their binary protocol packets, and forwards the structured location data to a configurable backend endpoint.
+
+The server is built on [Netty](https://netty.io/) for non-blocking I/O, making it capable of handling many simultaneous GPS device connections efficiently.
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Get the server running in minutes with Docker or Maven
+  </Card>
+  <Card title="Architecture" icon="sitemap" href="/architecture/overview">
+    Understand how ROMP-GPS processes GPS tracker data
+  </Card>
+  <Card title="GT06 Protocol" icon="binary" href="/architecture/gt06-protocol">
+    Learn how the GT06 binary protocol is decoded
+  </Card>
+  <Card title="Configuration" icon="gear" href="/operations/configuration">
+    Configure the backend URL and server settings
+  </Card>
+</CardGroup>
+
+## How it works
+
+<Steps>
+  <Step title="GPS device connects">
+    A GT06-compatible GPS tracker establishes a TCP connection to port 9000. The server accepts the connection via Netty's non-blocking I/O pipeline.
+  </Step>
+  <Step title="Login handshake">
+    The device sends a login packet (protocol `0x01`) containing its IMEI number. ROMP-GPS decodes the BCD-encoded IMEI and responds with an ACK packet to confirm the session.
+  </Step>
+  <Step title="Location updates">
+    The device sends periodic location packets (protocol `0x12`) containing GPS coordinates, speed, timestamp, and status flags. The server decodes these from binary into a structured `GPSData` object.
+  </Step>
+  <Step title="Heartbeat monitoring">
+    The device sends heartbeat packets (protocol `0x13`) to maintain the connection. Each heartbeat also carries terminal status bits, including the ACC (ignition) state.
+  </Step>
+  <Step title="Data forwarded to backend">
+    Decoded GPS data is forwarded via HTTP POST to your configured backend endpoint at `POST /gps/data`.
+  </Step>
+</Steps>
+
+## Key features
+
+- **GT06 protocol support** — Full decoding of login (`0x01`), location (`0x12`), and heartbeat (`0x13`) packet types
+- **Non-blocking TCP server** — Built on Netty NIO for high-throughput concurrent device connections
+- **IMEI decoding** — Converts raw BCD-encoded bytes to a standard 15-digit IMEI string
+- **Coordinate conversion** — Converts raw integer coordinates to decimal degrees with proper N/S/E/W hemisphere handling
+- **ACC state tracking** — Monitors ignition state via heartbeat terminal info bits
+- **CRC-16 validation** — Computes and verifies packet checksums for data integrity
+- **HTTP forwarding** — Pushes decoded data to a configurable backend REST API
+- **Docker ready** — Packaged with Eclipse Temurin JDK 17 for easy containerized deployment
+- **Spring Boot Actuator** — Built-in health and metrics endpoints
+- **Graceful lifecycle** — Clean server startup and shutdown managed by Spring Boot
+
+## Technology stack
+
+| Component | Technology |
+|-----------|-----------|
+| Application framework | Spring Boot 4.0 |
+| TCP server | Netty (NIO) |
+| Language | Java 17 |
+| Build tool | Maven |
+| Container | Docker (Eclipse Temurin JDK 17) |
+| HTTP client | Spring `RestTemplate` |
+| Health monitoring | Spring Boot Actuator |

@@ -1,0 +1,129 @@
+---
+title: "GPS data model"
+description: "Complete field reference for the GPSData class used throughout ROMP-GPS."
+---
+
+Every GPS position report and heartbeat update is represented as a `GPSData` object. The Netty handler builds this object after parsing a GT06 binary packet, and the REST layer accepts and forwards it as JSON.
+
+## Class definition
+
+```java GPSData.java
+public class GPSData {
+
+    private final String imei;
+    private final String timestamp;
+    private final double latitud;
+    private final double longitud;
+    private final int velocidad;
+    private final boolean gpsValido;
+    private final boolean acc;
+    private final boolean corteMotor;
+
+    public GPSData(
+        String imei, String timestamp,
+        double latitud, double longitud,
+        int velocidad, boolean gpsValido,
+        boolean acc, boolean corteMotor
+    ) { ... }
+}
+```
+
+<Note>
+  All fields are `final` and set only through the constructor. There are no setters; the object is immutable once created.
+</Note>
+
+## Fields
+
+<ResponseField name="imei" type="string" required>
+  15-digit IMEI of the GPS tracker. Decoded from 8 raw BCD (Binary-Coded Decimal) bytes sent in the GT06 login packet. Each nibble of each byte represents one IMEI digit.
+
+  Example: `"863070012345678"`
+</ResponseField>
+
+<ResponseField name="timestamp" type="string" required>
+  Human-readable date and time of the position fix, formatted by the Netty handler as:
+
+  ```
+  Año: YYYY Mes: MM Dia: DD Hora: HH Minuto: MM Segundo: SS
+  ```
+
+  Example: `"Año: 2024 Mes: 06 Dia: 15 Hora: 13 Minuto: 45 Segundo: 30"`
+
+  The year is computed as `2000 + raw_byte`, where `raw_byte` is the unsigned byte read from the packet.
+</ResponseField>
+
+<ResponseField name="latitud" type="double" required>
+  Decimal degrees latitude. Derived by dividing the raw 32-bit signed integer from the packet by `1800000.0`.
+
+  Negative values indicate the **South** hemisphere. The sign is applied when bit 12 (`0x1000`) of the `courseStatus` field is set.
+
+  Example: `-34.603684`
+</ResponseField>
+
+<ResponseField name="longitud" type="double" required>
+  Decimal degrees longitude. Derived by dividing the raw 32-bit signed integer from the packet by `1800000.0`.
+
+  Negative values indicate the **West** hemisphere. The sign is applied when bit 11 (`0x0800`) of the `courseStatus` field is set.
+
+  Example: `-58.381592`
+</ResponseField>
+
+<ResponseField name="velocidad" type="integer" required>
+  Ground speed in km/h. Read as an unsigned byte from the packet, giving a valid range of **0–255**.
+</ResponseField>
+
+<ResponseField name="gpsValido" type="boolean" required>
+  Whether the GPS fix is valid. Derived from bit 10 (`0x0400`) of the 16-bit `courseStatus` word in the GT06 location packet.
+
+  - `true` — satellite fix acquired, position data is reliable.
+  - `false` — no fix; position data should be treated as stale or approximate.
+</ResponseField>
+
+<ResponseField name="acc" type="boolean" required>
+  Ignition / ACC (accessory) state of the vehicle. Updated on every **heartbeat** packet (protocol `0x13`) by reading bit 2 (`0x04`) of the `terminalInfo` byte.
+
+  - `true` — ignition is on.
+  - `false` — ignition is off (default on startup).
+
+  <Note>
+    Because `acc` is updated by heartbeat packets rather than location packets, its value in a `GPSData` object reflects the state at the time the most recent heartbeat was received, not necessarily the moment of the position fix.
+  </Note>
+</ResponseField>
+
+<ResponseField name="corteMotor" type="boolean" required>
+  Motor cut state. Always `false` in the current implementation; the field is reserved for a future remote engine cut feature.
+</ResponseField>
+
+## JSON example
+
+When serialized by Spring's Jackson serializer, a `GPSData` object looks like this:
+
+```json
+{
+  "imei": "863070012345678",
+  "timestamp": "Año: 2024 Mes: 06 Dia: 15 Hora: 13 Minuto: 45 Segundo: 30",
+  "latitud": -34.603684,
+  "longitud": -58.381592,
+  "velocidad": 42,
+  "gpsValido": true,
+  "acc": true,
+  "corteMotor": false
+}
+```
+
+## BCD IMEI decoding
+
+The GT06 login packet carries the IMEI as 8 bytes of BCD-encoded data. `GT06Utils.decodificarIMEI` extracts both nibbles of each byte and appends them as ASCII digits:
+
+```java GT06Utils.java
+public static String decodificarIMEI(byte[] bytes) {
+    StringBuilder imei = new StringBuilder();
+    for (byte b : bytes) {
+        imei.append((b >> 4) & 0x0F); // high nibble
+        imei.append(b & 0x0F);        // low nibble
+    }
+    return imei.toString();
+}
+```
+
+The result is always 16 characters (8 bytes × 2 nibbles). GT06 devices typically pad the 15-digit IMEI with a leading zero, so the first character can be discarded if a strict 15-digit string is required.
