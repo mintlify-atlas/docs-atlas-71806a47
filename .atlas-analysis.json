@@ -1,0 +1,57 @@
+{
+  "projectType": "infrastructure",
+  "projectName": "ROMP-GPS",
+  "projectDescription": "A Spring Boot + Netty TCP server that receives GT06-protocol GPS tracker data, decodes binary packets, and forwards location data to a configurable backend HTTP endpoint.",
+  "theme": "aspen",
+  "primaryColor": "#1E6F5C",
+  "lightColor": "#E8F5E9",
+  "darkColor": "#0D3B2E",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": ["introduction", "quickstart"]
+          },
+          {
+            "group": "Architecture",
+            "pages": ["architecture/overview", "architecture/gt06-protocol"]
+          },
+          {
+            "group": "Operations",
+            "pages": ["operations/configuration", "operations/deployment", "operations/docker"]
+          },
+          {
+            "group": "Reference",
+            "pages": ["reference/gps-data-model", "reference/http-endpoints", "reference/troubleshooting"]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "TCP server on port 9000 using Netty for high-performance non-blocking I/O",
+    "GT06 binary protocol decoding: login, location, and heartbeat packet types",
+    "IMEI decoding from raw BCD-encoded bytes",
+    "GPS coordinate conversion from raw integer format to decimal degrees with hemisphere correction",
+    "ACC (ignition) state tracking via heartbeat terminal info byte",
+    "CRC-16 checksum calculation and ACK response construction",
+    "HTTP forwarding of decoded GPS data to a configurable backend URL",
+    "Docker container support with Eclipse Temurin JDK 17",
+    "Spring Boot Actuator for health monitoring",
+    "Spring Boot lifecycle management for graceful server startup and shutdown"
+  ],
+  "publicApiSurface": [
+    "POST /data/ubicacion — receive GPSData JSON payload",
+    "TCP port 9000 — GT06 binary protocol (login 0x01, location 0x12, heartbeat 0x13)",
+    "GPSData model: imei, timestamp, latitud, longitud, velocidad, gpsValido, acc, corteMotor",
+    "GT06Utils.decodificarIMEI(byte[]) — decode BCD-encoded IMEI",
+    "GT06Utils.calcularCRC(byte[]) — compute CRC-16 checksum",
+    "GT06Utils.ACK(short serial) — build login ACK response packet",
+    "GT06Utils.ACKHeartbeat(short serial) — build heartbeat ACK response packet",
+    "SendHTTP.EnviaDatos(GPSData) — forward GPS data to backend via HTTP POST",
+    "backend.base-url property — configures the target backend URL"
+  ]
+}
